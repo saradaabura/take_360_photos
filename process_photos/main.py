@@ -142,3 +142,9 @@ if __name__ == "__main__":
     time.sleep(1)
 
     capture_panorama()
+
+    pydirectinput.press("f1")
+    pydirectinput.press("f2")
+    
+    import stitch
+    stitch.stitch_images()
