@@ -79,10 +79,34 @@ def resize_window(name):
     win.activate()
     win.resizeTo(800, 800)
 
+def capture_panorama():
+    shots = []
+
+    yaws = range(0, 360, 45)
+    pitches = [-60, 0, 60]
+
+    for pitch in pitches:
+        for yaw in yaws:
+            print(f"Capturing: Yaw={yaw}, Pitch={pitch}")
+
+            image = take_screenshot(yaw, pitch)
+
+            shots.append({
+                "path": str(image),
+                "yaw": yaw,
+                "pitch": pitch,
+            })
+
+    with open("views.json", "w", encoding="utf-8") as f:
+        json.dump(shots, f, indent=2, ensure_ascii=False)
+
+    print("All captures completed.")
+    return shots
+
 if __name__ == "__main__":
     print("1: Initializing...")
     resize_window("Luanti")
     set_capture_mode()
     print("2: Start taking screenshots...")
     time.sleep(1)
-    take_screenshot(0, 0)
+    capture_panorama()

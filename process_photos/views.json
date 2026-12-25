@@ -1,0 +1,122 @@
+[
+  {
+    "path": "None",
+    "yaw": 0,
+    "pitch": -60
+  },
+  {
+    "path": "None",
+    "yaw": 45,
+    "pitch": -60
+  },
+  {
+    "path": "None",
+    "yaw": 90,
+    "pitch": -60
+  },
+  {
+    "path": "None",
+    "yaw": 135,
+    "pitch": -60
+  },
+  {
+    "path": "None",
+    "yaw": 180,
+    "pitch": -60
+  },
+  {
+    "path": "None",
+    "yaw": 225,
+    "pitch": -60
+  },
+  {
+    "path": "None",
+    "yaw": 270,
+    "pitch": -60
+  },
+  {
+    "path": "None",
+    "yaw": 315,
+    "pitch": -60
+  },
+  {
+    "path": "None",
+    "yaw": 0,
+    "pitch": 0
+  },
+  {
+    "path": "None",
+    "yaw": 45,
+    "pitch": 0
+  },
+  {
+    "path": "None",
+    "yaw": 90,
+    "pitch": 0
+  },
+  {
+    "path": "None",
+    "yaw": 135,
+    "pitch": 0
+  },
+  {
+    "path": "None",
+    "yaw": 180,
+    "pitch": 0
+  },
+  {
+    "path": "None",
+    "yaw": 225,
+    "pitch": 0
+  },
+  {
+    "path": "None",
+    "yaw": 270,
+    "pitch": 0
+  },
+  {
+    "path": "None",
+    "yaw": 315,
+    "pitch": 0
+  },
+  {
+    "path": "None",
+    "yaw": 0,
+    "pitch": 60
+  },
+  {
+    "path": "None",
+    "yaw": 45,
+    "pitch": 60
+  },
+  {
+    "path": "None",
+    "yaw": 90,
+    "pitch": 60
+  },
+  {
+    "path": "None",
+    "yaw": 135,
+    "pitch": 60
+  },
+  {
+    "path": "None",
+    "yaw": 180,
+    "pitch": 60
+  },
+  {
+    "path": "None",
+    "yaw": 225,
+    "pitch": 60
+  },
+  {
+    "path": "None",
+    "yaw": 270,
+    "pitch": 60
+  },
+  {
+    "path": "None",
+    "yaw": 315,
+    "pitch": 60
+  }
+]
