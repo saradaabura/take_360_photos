@@ -84,6 +84,23 @@ def set_capture_mode() -> None:
     pydirectinput.press("esc")
     pydirectinput.press("f1")  # HUD の表示切り替え
     pydirectinput.press("f2")  # チャット等の表示切り替え
+    ## 姿勢保存しておく
+    command = "/save_facing"
+    # F10 でゲーム内コンソールを開く
+    pydirectinput.keyDown("f10")
+    time.sleep(0.05)
+    pydirectinput.keyUp("f10")
+
+    time.sleep(CONSOLE_OPEN_WAIT_SEC)
+
+    # クリップボード経由でコマンドを貼り付けて実行
+    pyperclip.copy(command)
+    pydirectinput.keyDown("ctrl")
+    pydirectinput.press("v")
+    pydirectinput.keyUp("ctrl")
+    pydirectinput.press("enter")
+    pydirectinput.press("esc")  # コンソールを閉じる
+
     time.sleep(CAPTURE_MODE_WAIT_SEC)
 
 
@@ -152,6 +169,24 @@ def take_screenshot(screenshot_dir: Path, yaw: float, pitch: float) -> Path:
     return capture_screenshot(screenshot_dir)
 
 
+def load_facing():
+    ## 姿勢の復元
+    command = "/load_facing"
+    # F10 でゲーム内コンソールを開く
+    pydirectinput.keyDown("f10")
+    time.sleep(0.05)
+    pydirectinput.keyUp("f10")
+
+    time.sleep(CONSOLE_OPEN_WAIT_SEC)
+
+    # クリップボード経由でコマンドを貼り付けて実行
+    pyperclip.copy(command)
+    pydirectinput.keyDown("ctrl")
+    pydirectinput.press("v")
+    pydirectinput.keyUp("ctrl")
+    pydirectinput.press("enter")
+    pydirectinput.press("esc")  # コンソールを閉じる
+
 # ============================================================
 # パノラマ撮影シーケンス
 # ============================================================
@@ -181,6 +216,8 @@ def capture_panorama(
         json.dump(shots, f, indent=2, ensure_ascii=False)
 
     print("すべての撮影が完了しました。")
+    print("姿勢を復元します。")
+    load_facing()
     return shots
 
 
