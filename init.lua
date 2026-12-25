@@ -77,15 +77,15 @@ core.register_chatcommand("set_facing", {
         end
 
         local yaw, pitch = param:match("([^%s]+)%s+([^%s]+)")
-        
-        yaw = tonumber(yaw)
-        yaw = math.rad(yaw)
-        pitch = tonumber(pitch)
-        pitch = math.rad(pitch)
 
         if not yaw or not pitch then
             return false, "Invalid parameters. Usage: /set_facing <yaw_rad> <pitch_rad>"
         end
+
+        yaw = tonumber(yaw)
+        yaw = math.rad(yaw)
+        pitch = tonumber(pitch)
+        pitch = math.rad(pitch)
 
         player:set_look_horizontal(yaw)
         player:set_look_vertical(pitch)
