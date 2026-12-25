@@ -1,0 +1,61 @@
+local saved_facings = {}
+
+core.register_chatcommand("save_facing", {
+    privs = {
+        interact = true,
+    },
+
+    description = "Save current camera facing",
+
+    func = function(name)
+        local player = core.get_player_by_name(name)
+
+        -- Check if the player is online
+        if not player then
+            return false, "Player not found."
+        end
+
+        saved_facings[name] = {
+            yaw = player:get_look_horizontal(),
+            pitch = player:get_look_vertical(),
+        }
+
+        return true, "Camera facing saved."
+    end,
+})
+
+core.register_chatcommand("load_facing", {
+    privs = {
+        interact = true,
+    },
+
+    description = "Load saved camera facing",
+
+    func = function(name)
+        local player = core.get_player_by_name(name)
+
+        -- Check if the player is online
+        if not player then
+            return false, "Player not found."
+        end
+
+        local saved_facing = saved_facings[name]
+
+        if not saved_facing then
+            return false, "No saved facing found for player."
+        end
+
+        player:set_look_horizontal(saved_facing.yaw)
+        player:set_look_vertical(saved_facing.pitch)
+
+        saved_facings[name] = nil
+
+        -- Clear the saved facing after loading
+        return true, "Camera facing loaded."
+    end,
+})
+
+-- Clear saved data when a player leaves
+core.register_on_leaveplayer(function(player)
+    saved_facings[player:get_player_name()] = nil
+end)
