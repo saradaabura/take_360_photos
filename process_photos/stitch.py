@@ -2,19 +2,21 @@
 import cv2
 import numpy as np
 import math
+import json
 
 from pathlib import Path
 
 
 # ============================================================
-# Panorama settings
+# Settings
 # ============================================================
 
-OUTPUT_WIDTH = 2048
-OUTPUT_HEIGHT = 1024
+BASE_DIR = Path(__file__).resolve().parent
 
-# Feather blending
 FEATHER_START = 0.65
+
+# Process panorama in horizontal strips to reduce memory usage.
+TILE_ROWS = 128
 
 
 # ============================================================
@@ -23,22 +25,14 @@ FEATHER_START = 0.65
 
 def calculate_luanti_fov(fov_deg, width, height):
     """
-    Calculate actual horizontal and vertical FOV.
+    Reproduce the FOV calculation in Luanti 5.18.1.
 
-    Reproduces Luanti 5.18.1 camera.cpp behavior.
-
-    fov_deg:
-        Value of the client's fov setting.
-
-    width, height:
-        Screenshot dimensions.
+    The configured FOV is adjusted according to
+    the screenshot aspect ratio.
     """
 
-    if not (1.0 <= fov_deg <= 160.0):
+    if not math.isfinite(fov_deg) or not 1.0 <= fov_deg <= 160.0:
         raise ValueError("FOV must be between 1 and 160 degrees")
-
-    if width <= 0 or height <= 0:
-        raise ValueError("Invalid image dimensions")
 
     aspect = width / height
 
@@ -55,12 +49,130 @@ def calculate_luanti_fov(fov_deg, width, height):
 
 
 # ============================================================
+# Automatic panorama resolution
+# ============================================================
+
+def calculate_max_resolution(width, height, fov_x, fov_y):
+    """
+    Calculate a native-resolution equirectangular panorama.
+
+    The calculation uses the angular distance between
+    neighboring pixel centers around the optical axis.
+
+    The output is always 2:1.
+    """
+
+    step_x = 2.0 * math.atan(
+        math.tan(fov_x / 2.0) / width
+    )
+
+    step_y = 2.0 * math.atan(
+        math.tan(fov_y / 2.0) / height
+    )
+
+    # Use the less detailed axis as the limiting resolution.
+    angular_step = max(step_x, step_y)
+
+    output_height = max(
+        2,
+        math.floor(math.pi / angular_step)
+    )
+
+    output_width = output_height * 2
+
+    return output_width, output_height
+
+
+# ============================================================
+# Input validation
+# ============================================================
+
+def resolve_image_path(value, index):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"Invalid image path at view {index}: {value!r}"
+        )
+
+    if value.strip().lower() == "none":
+        raise ValueError(
+            f"Image path is None at view {index}. "
+            "Please regenerate views.json."
+        )
+
+    path = Path(value)
+
+    if not path.is_absolute():
+        candidates = [
+            BASE_DIR / path,
+            Path.cwd() / path,
+        ]
+
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate.resolve()
+
+    path = path.resolve()
+
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Image not found at view {index}: {path}"
+        )
+
+    return path
+
+
+def validate_views(views):
+    if not isinstance(views, list) or not views:
+        raise ValueError("No input views found.")
+
+    validated = []
+
+    for index, view in enumerate(views, start=1):
+
+        if not isinstance(view, dict):
+            raise ValueError(f"Invalid view entry: {index}")
+
+        if "yaw" not in view or "pitch" not in view:
+            raise ValueError(
+                f"Missing yaw or pitch at view {index}"
+            )
+
+        yaw = float(view["yaw"])
+        pitch = float(view["pitch"])
+
+        if not math.isfinite(yaw) or not math.isfinite(pitch):
+            raise ValueError(
+                f"Invalid angles at view {index}"
+            )
+
+        if not -90.0 <= pitch <= 90.0:
+            raise ValueError(
+                f"Pitch out of range at view {index}: {pitch}"
+            )
+
+        path = resolve_image_path(
+            view.get("path"),
+            index
+        )
+
+        validated.append({
+            "path": path,
+            "yaw": yaw,
+            "pitch": pitch
+        })
+
+    return validated
+
+
+# ============================================================
 # Camera coordinate calculation
 # ============================================================
 
 def calculate_camera_vectors(yaw_deg, pitch_deg):
     """
     Calculate camera forward, right and up vectors.
+
+    Luanti coordinate conventions:
 
     Yaw:
         0   = +Z
@@ -72,8 +184,6 @@ def calculate_camera_vectors(yaw_deg, pitch_deg):
         Negative = Up
         Zero     = Horizontal
         Positive = Down
-
-    Angles are specified in degrees.
     """
 
     yaw = math.radians(yaw_deg)
@@ -97,17 +207,10 @@ def calculate_camera_vectors(yaw_deg, pitch_deg):
 
 
 # ============================================================
-# Panorama blending
+# Feather blending
 # ============================================================
 
 def calculate_blend_weight(nx, ny, valid):
-    """
-    Calculate feather blending weights.
-
-    The image center receives full weight.
-    The image borders gradually fade out.
-    """
-
     edge = np.maximum(
         np.abs(nx),
         np.abs(ny)
@@ -119,7 +222,7 @@ def calculate_blend_weight(nx, ny, valid):
         1.0
     )
 
-    # Smoothstep
+    # Smoothstep interpolation
     weight = t * t * (3.0 - 2.0 * t)
 
     weight *= valid.astype(np.float32)
@@ -128,70 +231,81 @@ def calculate_blend_weight(nx, ny, valid):
 
 
 # ============================================================
-# Main stitching function
+# Panorama stitching
 # ============================================================
 
 def stitch_views(
     views,
     output_path,
-    fov_deg,
-    output_width=OUTPUT_WIDTH,
-    output_height=OUTPUT_HEIGHT
+    fov_deg
 ):
     """
-    Convert perspective screenshots into an
-    equirectangular panorama.
+    Convert perspective images into an automatically
+    sized equirectangular panorama.
 
-    views:
-        [
-            {
-                "path": "screenshots/image.png",
-                "yaw": 0,
-                "pitch": 0
-            },
-            ...
-        ]
+    Parameters:
+        views:
+            List containing path, yaw and pitch.
 
-    output_path:
-        Output PNG path.
+        output_path:
+            Destination PNG path.
 
-    fov_deg:
-        Luanti client's configured FOV value.
-        This function does not change the game FOV.
+        fov_deg:
+            Client-side Luanti FOV setting.
+
+    The game FOV is never modified.
     """
 
-    if not views:
-        raise ValueError("No input images")
-
-    if output_width <= 0 or output_height <= 0:
-        raise ValueError("Invalid output dimensions")
-
-    if output_width != output_height * 2:
-        raise ValueError("Equirectangular output must have a 2:1 ratio")
-
     print("Initializing panorama stitching...")
+
+    # --------------------------------------------------------
+    # Validate input
+    # --------------------------------------------------------
+
+    views = validate_views(views)
+
     print(f"Input images: {len(views)}")
 
-    # --------------------------------------------------------
-    # Load first image
-    # --------------------------------------------------------
-
-    first_path = Path(views[0]["path"])
-
     first_image = cv2.imread(
-        str(first_path),
+        str(views[0]["path"]),
         cv2.IMREAD_COLOR
     )
 
     if first_image is None:
-        raise FileNotFoundError(first_path)
+        raise RuntimeError(
+            f"Cannot read image: {views[0]['path']}"
+        )
 
     image_h, image_w = first_image.shape[:2]
 
-    print(f"Input resolution: {image_w}x{image_h}")
+    print(
+        f"Input resolution: {image_w}x{image_h}"
+    )
 
     # --------------------------------------------------------
-    # Calculate actual Luanti FOV
+    # Verify all image dimensions
+    # --------------------------------------------------------
+
+    for index, view in enumerate(views, start=1):
+        image = cv2.imread(
+            str(view["path"]),
+            cv2.IMREAD_COLOR
+        )
+
+        if image is None:
+            raise RuntimeError(
+                f"Cannot read image: {view['path']}"
+            )
+
+        if image.shape[:2] != (image_h, image_w):
+            raise ValueError(
+                f"Image resolution mismatch: {view['path']}"
+            )
+
+        del image
+
+    # --------------------------------------------------------
+    # Calculate actual FOV
     # --------------------------------------------------------
 
     fov_x, fov_y = calculate_luanti_fov(
@@ -201,42 +315,37 @@ def stitch_views(
     )
 
     print(f"Configured FOV: {fov_deg:.2f} degrees")
-    print(f"Actual horizontal FOV: {math.degrees(fov_x):.2f} degrees")
-    print(f"Actual vertical FOV: {math.degrees(fov_y):.2f} degrees")
+    print(
+        f"Actual horizontal FOV: "
+        f"{math.degrees(fov_x):.3f} degrees"
+    )
+    print(
+        f"Actual vertical FOV: "
+        f"{math.degrees(fov_y):.3f} degrees"
+    )
+
+    # --------------------------------------------------------
+    # Calculate maximum native output resolution
+    # --------------------------------------------------------
+
+    output_width, output_height = calculate_max_resolution(
+        image_w,
+        image_h,
+        fov_x,
+        fov_y
+    )
+
+    print("--------------------------------")
+    print("Automatic panorama resolution")
+    print(f"Width:  {output_width}")
+    print(f"Height: {output_height}")
+    print("--------------------------------")
 
     tan_x = math.tan(fov_x / 2.0)
     tan_y = math.tan(fov_y / 2.0)
 
     # --------------------------------------------------------
-    # Generate equirectangular pixel directions
-    # --------------------------------------------------------
-
-    print("Generating panorama coordinates...")
-
-    longitude = (
-        -math.pi
-        + (np.arange(output_width, dtype=np.float32) + 0.5)
-        * (2.0 * math.pi / output_width)
-    )
-
-    latitude = (
-        math.pi / 2.0
-        - (np.arange(output_height, dtype=np.float32) + 0.5)
-        * (math.pi / output_height)
-    )
-
-    longitude, latitude = np.meshgrid(
-        longitude,
-        latitude
-    )
-
-    # World-space ray directions
-    dx = -np.sin(longitude) * np.cos(latitude)
-    dy = np.sin(latitude)
-    dz = np.cos(longitude) * np.cos(latitude)
-
-    # --------------------------------------------------------
-    # Accumulation buffers
+    # Allocate accumulation buffers
     # --------------------------------------------------------
 
     accum = np.zeros(
@@ -250,43 +359,43 @@ def stitch_views(
     )
 
     # --------------------------------------------------------
-    # Process each screenshot
+    # Generate longitude coordinates
+    # --------------------------------------------------------
+
+    longitude = (
+        -math.pi
+        + (
+            np.arange(output_width, dtype=np.float32)
+            + 0.5
+        ) * (2.0 * math.pi / output_width)
+    )
+
+    sin_lon = np.sin(longitude)
+    cos_lon = np.cos(longitude)
+
+    # --------------------------------------------------------
+    # Process images
     # --------------------------------------------------------
 
     for index, view in enumerate(views, start=1):
 
-        image_path = Path(view["path"])
-
-        yaw = float(view["yaw"])
-        pitch = float(view["pitch"])
-
-        if not math.isfinite(yaw) or not math.isfinite(pitch):
-            raise ValueError(f"Invalid camera angles: {view}")
-
-        if not -90.0 <= pitch <= 90.0:
-            raise ValueError(f"Invalid pitch: {pitch}")
-
         image = cv2.imread(
-            str(image_path),
+            str(view["path"]),
             cv2.IMREAD_COLOR
         )
 
         if image is None:
-            raise FileNotFoundError(image_path)
-
-        if image.shape[:2] != (image_h, image_w):
-            raise ValueError(
-                f"Image resolution mismatch: {image_path}"
+            raise RuntimeError(
+                f"Failed to load: {view['path']}"
             )
+
+        yaw = view["yaw"]
+        pitch = view["pitch"]
 
         print(
             f"[{index}/{len(views)}] "
-            f"Yaw={yaw}, Pitch={pitch}"
+            f"Yaw={yaw:.2f}, Pitch={pitch:.2f}"
         )
-
-        # ----------------------------------------------------
-        # Camera orientation
-        # ----------------------------------------------------
 
         forward, right, up = calculate_camera_vectors(
             yaw,
@@ -294,118 +403,138 @@ def stitch_views(
         )
 
         # ----------------------------------------------------
-        # Transform world rays into camera coordinates
+        # Process panorama in horizontal strips
         # ----------------------------------------------------
 
-        cx = (
-            dx * right[0]
-            + dy * right[1]
-            + dz * right[2]
-        )
+        for y0 in range(0, output_height, TILE_ROWS):
 
-        cy = (
-            dx * up[0]
-            + dy * up[1]
-            + dz * up[2]
-        )
+            y1 = min(
+                y0 + TILE_ROWS,
+                output_height
+            )
 
-        cz = (
-            dx * forward[0]
-            + dy * forward[1]
-            + dz * forward[2]
-        )
+            latitude = (
+                math.pi / 2.0
+                - (
+                    np.arange(y0, y1, dtype=np.float32)
+                    + 0.5
+                ) * (math.pi / output_height)
+            )
 
-        # ----------------------------------------------------
-        # Perspective projection
-        # ----------------------------------------------------
+            sin_lat = np.sin(latitude)[:, None]
+            cos_lat = np.cos(latitude)[:, None]
 
-        valid_front = cz > 1e-6
+            # World-space ray directions
+            dx = -sin_lon[None, :] * cos_lat
+            dy = np.broadcast_to(
+                sin_lat,
+                (y1 - y0, output_width)
+            )
 
-        safe_z = np.where(
-            valid_front,
-            cz,
-            1.0
-        )
+            dz = cos_lon[None, :] * cos_lat
 
-        nx = (cx / safe_z) / tan_x
-        ny = (cy / safe_z) / tan_y
+            # ------------------------------------------------
+            # Transform into camera coordinates
+            # ------------------------------------------------
 
-        valid = (
-            valid_front
-            & (np.abs(nx) <= 1.0)
-            & (np.abs(ny) <= 1.0)
-        )
+            cx = (
+                dx * right[0]
+                + dy * right[1]
+                + dz * right[2]
+            )
 
-        # ----------------------------------------------------
-        # Convert to source image coordinates
-        # ----------------------------------------------------
+            cy = (
+                dx * up[0]
+                + dy * up[1]
+                + dz * up[2]
+            )
 
-        map_x = (
-            (nx + 1.0)
-            * 0.5
-            * (image_w - 1)
-        ).astype(np.float32)
+            cz = (
+                dx * forward[0]
+                + dy * forward[1]
+                + dz * forward[2]
+            )
 
-        map_y = (
-            (1.0 - ny)
-            * 0.5
-            * (image_h - 1)
-        ).astype(np.float32)
+            valid_front = cz > 1e-6
 
-        # ----------------------------------------------------
-        # Sample source image
-        # ----------------------------------------------------
+            safe_z = np.where(
+                valid_front,
+                cz,
+                1.0
+            )
 
-        sampled = cv2.remap(
-            image,
-            map_x,
-            map_y,
-            interpolation=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(0, 0, 0)
-        )
+            # ------------------------------------------------
+            # Perspective projection
+            # ------------------------------------------------
 
-        # ----------------------------------------------------
-        # Feather blending
-        # ----------------------------------------------------
+            nx = (cx / safe_z) / tan_x
+            ny = (cy / safe_z) / tan_y
 
-        weight = calculate_blend_weight(
-            nx,
-            ny,
-            valid
-        )
+            valid = (
+                valid_front
+                & (np.abs(nx) <= 1.0)
+                & (np.abs(ny) <= 1.0)
+            )
 
-        accum += (
-            sampled.astype(np.float32)
-            * weight[..., None]
-        )
+            # ------------------------------------------------
+            # Source image coordinates
+            # ------------------------------------------------
 
-        weight_sum += weight
+            map_x = (
+                (nx + 1.0)
+                * 0.5
+                * (image_w - 1)
+            ).astype(np.float32)
 
-        # Release temporary image
+            map_y = (
+                (1.0 - ny)
+                * 0.5
+                * (image_h - 1)
+            ).astype(np.float32)
+
+            # ------------------------------------------------
+            # Remap source image
+            # ------------------------------------------------
+
+            sampled = cv2.remap(
+                image,
+                map_x,
+                map_y,
+                interpolation=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=(0, 0, 0)
+            )
+
+            # ------------------------------------------------
+            # Blend overlapping regions
+            # ------------------------------------------------
+
+            weight = calculate_blend_weight(
+                nx,
+                ny,
+                valid
+            )
+
+            accum[y0:y1] += (
+                sampled.astype(np.float32)
+                * weight[..., None]
+            )
+
+            weight_sum[y0:y1] += weight
+
         del image
-        del sampled
-        del forward
-        del right
-        del up
 
     # --------------------------------------------------------
-    # Normalize accumulated image
+    # Calculate coverage
     # --------------------------------------------------------
 
-    print("Blending images...")
+    print("Calculating coverage...")
 
-    panorama = accum / np.maximum(
-        weight_sum[..., None],
-        1e-6
+    uncovered = weight_sum <= 1e-6
+
+    hole_count = int(
+        np.count_nonzero(uncovered)
     )
-
-    # --------------------------------------------------------
-    # Check coverage
-    # --------------------------------------------------------
-
-    holes = weight_sum < 1e-6
-    hole_count = int(np.count_nonzero(holes))
 
     total_pixels = output_width * output_height
 
@@ -413,39 +542,61 @@ def stitch_views(
         1.0 - hole_count / total_pixels
     ) * 100.0
 
-    print(f"Coverage: {coverage:.2f}%")
+    print(f"Coverage: {coverage:.3f}%")
     print(f"Uncovered pixels: {hole_count}")
 
     if hole_count:
         print(
-            "WARNING: Some panorama pixels are not covered "
-            "by any screenshot."
+            "WARNING: Some pixels are not covered. "
+            "Check capture angles and FOV."
         )
 
     # --------------------------------------------------------
-    # Convert to uint8
+    # Normalize accumulated image in place
     # --------------------------------------------------------
 
-    panorama = np.clip(
-        panorama,
+    valid_weights = ~uncovered
+
+    for channel in range(3):
+        np.divide(
+            accum[:, :, channel],
+            weight_sum,
+            out=accum[:, :, channel],
+            where=valid_weights
+        )
+
+    np.clip(
+        accum,
         0,
-        255
-    ).astype(np.uint8)
+        255,
+        out=accum
+    )
+
+    panorama = accum.astype(np.uint8)
+
+    del accum
+    del weight_sum
 
     # --------------------------------------------------------
-    # Save result
+    # Save output
     # --------------------------------------------------------
 
     output_path = Path(output_path)
+
+    if not output_path.is_absolute():
+        output_path = BASE_DIR / output_path
 
     output_path.parent.mkdir(
         parents=True,
         exist_ok=True
     )
 
+    print("Saving panorama...")
+
     success = cv2.imwrite(
         str(output_path),
-        panorama
+        panorama,
+        [cv2.IMWRITE_PNG_COMPRESSION, 3]
     )
 
     if not success:
@@ -454,9 +605,10 @@ def stitch_views(
         )
 
     print("--------------------------------")
-    print("Panorama stitching completed.")
+    print("Panorama completed successfully!")
     print(f"Output: {output_path.resolve()}")
     print(f"Resolution: {output_width}x{output_height}")
+    print(f"Coverage: {coverage:.3f}%")
     print("--------------------------------")
 
     return output_path
@@ -466,14 +618,9 @@ def stitch_views(
 # Standalone execution
 # ============================================================
 
-if __name__ == "__main__":
-
-    import json
-
-    base_dir = Path(__file__).resolve().parent
-
-    config_path = base_dir / "config.json"
-    views_path = base_dir / "views.json"
+def stitch_images():
+    config_path = BASE_DIR / "config.json"
+    views_path = BASE_DIR / "views.json"
 
     if not config_path.exists():
         raise FileNotFoundError(config_path)
@@ -481,24 +628,41 @@ if __name__ == "__main__":
     if not views_path.exists():
         raise FileNotFoundError(views_path)
 
-    with open(config_path, "r", encoding="utf-8") as f:
+    with open(
+        config_path,
+        "r",
+        encoding="utf-8"
+    ) as f:
         config = json.load(f)
 
-    with open(views_path, "r", encoding="utf-8") as f:
+    with open(
+        views_path,
+        "r",
+        encoding="utf-8"
+    ) as f:
         views = json.load(f)
 
-    fov_deg = float(config["fov_deg"])
-
-    output_path = (
-        base_dir
-        / config.get("panorama_output", "panorama.png")
+    # Support both config key names
+    fov_deg = config.get(
+        "fov_deg",
+        config.get("fov_y_deg")
     )
 
-    if Path(config.get("panorama_output", "panorama.png")).is_absolute():
-        output_path = Path(config["panorama_output"])
+    if fov_deg is None:
+        raise ValueError(
+            "Please specify fov_deg in config.json"
+        )
+
+    output_path = config.get(
+        "panorama_output",
+        "panorama.png"
+    )
 
     stitch_views(
         views=views,
         output_path=output_path,
-        fov_deg=fov_deg
+        fov_deg=float(fov_deg)
     )
+
+if __name__ == "__main__":
+    stitch_images()
