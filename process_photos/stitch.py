@@ -377,296 +377,81 @@ def stitch_views(
     sin_lon = np.sin(longitude)
     cos_lon = np.cos(longitude)
 
-    # --------------------------------------------------------
-    # Process images
-    # --------------------------------------------------------
-
-    for index, view in enumerate(views, start=1):
-
-        image = cv2.imread(
-            str(view["path"]),
-            cv2.IMREAD_COLOR
-        )
-
+    # 4. 各視点画像を順に逆投影して合成
+    for index, view in enumerate(validated_views, start=1):
+        image = cv2.imread(str(view["path"]), cv2.IMREAD_COLOR)
         if image is None:
-            raise RuntimeError(
-                f"Failed to load: {view['path']}"
-            )
+            raise RuntimeError(f"画像の読み込みに失敗しました: {view['path']}")
 
         yaw = view["yaw"]
         pitch = view["pitch"]
+        print(f"[{index}/{len(validated_views)}] Yaw={yaw:.2f}, Pitch={pitch:.2f}")
 
-        print(
-            f"[{index}/{len(views)}] "
-            f"Yaw={yaw:.2f}, Pitch={pitch:.2f}"
+        _project_and_accumulate_view(
+            image=image,
+            yaw=yaw,
+            pitch=pitch,
+            tan_x=tan_x,
+            tan_y=tan_y,
+            sin_lon=sin_lon,
+            cos_lon=cos_lon,
+            accum=accum,
+            weight_sum=weight_sum,
         )
-
-        forward, right, up = calculate_camera_vectors(
-            yaw,
-            pitch
-        )
-
-        # ----------------------------------------------------
-        # Process panorama in horizontal strips
-        # ----------------------------------------------------
-
-        for y0 in range(0, output_height, TILE_ROWS):
-
-            y1 = min(
-                y0 + TILE_ROWS,
-                output_height
-            )
-
-            latitude = (
-                math.pi / 2.0
-                - (
-                    np.arange(y0, y1, dtype=np.float32)
-                    + 0.5
-                ) * (math.pi / output_height)
-            )
-
-            sin_lat = np.sin(latitude)[:, None]
-            cos_lat = np.cos(latitude)[:, None]
-
-            # World-space ray directions
-            dx = -sin_lon[None, :] * cos_lat
-            dy = np.broadcast_to(
-                sin_lat,
-                (y1 - y0, output_width)
-            )
-
-            dz = cos_lon[None, :] * cos_lat
-
-            # ------------------------------------------------
-            # Transform into camera coordinates
-            # ------------------------------------------------
-
-            cx = (
-                dx * right[0]
-                + dy * right[1]
-                + dz * right[2]
-            )
-
-            cy = (
-                dx * up[0]
-                + dy * up[1]
-                + dz * up[2]
-            )
-
-            cz = (
-                dx * forward[0]
-                + dy * forward[1]
-                + dz * forward[2]
-            )
-
-            valid_front = cz > 1e-6
-
-            safe_z = np.where(
-                valid_front,
-                cz,
-                1.0
-            )
-
-            # ------------------------------------------------
-            # Perspective projection
-            # ------------------------------------------------
-
-            nx = (cx / safe_z) / tan_x
-            ny = (cy / safe_z) / tan_y
-
-            valid = (
-                valid_front
-                & (np.abs(nx) <= 1.0)
-                & (np.abs(ny) <= 1.0)
-            )
-
-            # ------------------------------------------------
-            # Source image coordinates
-            # ------------------------------------------------
-
-            map_x = (
-                (nx + 1.0)
-                * 0.5
-                * (image_w - 1)
-            ).astype(np.float32)
-
-            map_y = (
-                (1.0 - ny)
-                * 0.5
-                * (image_h - 1)
-            ).astype(np.float32)
-
-            # ------------------------------------------------
-            # Remap source image
-            # ------------------------------------------------
-
-            sampled = cv2.remap(
-                image,
-                map_x,
-                map_y,
-                interpolation=cv2.INTER_LINEAR,
-                borderMode=cv2.BORDER_CONSTANT,
-                borderValue=(0, 0, 0)
-            )
-
-            # ------------------------------------------------
-            # Blend overlapping regions
-            # ------------------------------------------------
-
-            weight = calculate_blend_weight(
-                nx,
-                ny,
-                valid
-            )
-
-            accum[y0:y1] += (
-                sampled.astype(np.float32)
-                * weight[..., None]
-            )
-
-            weight_sum[y0:y1] += weight
-
         del image
 
-    # --------------------------------------------------------
-    # Calculate coverage
-    # --------------------------------------------------------
-
-    print("Calculating coverage...")
-
-    uncovered = weight_sum <= 1e-6
-
-    hole_count = int(
-        np.count_nonzero(uncovered)
-    )
-
-    total_pixels = output_width * output_height
-
-    coverage = (
-        1.0 - hole_count / total_pixels
-    ) * 100.0
-
-    print(f"Coverage: {coverage:.3f}%")
-    print(f"Uncovered pixels: {hole_count}")
-
-    if hole_count:
-        print(
-            "WARNING: Some pixels are not covered. "
-            "Check capture angles and FOV."
-        )
-
-    # --------------------------------------------------------
-    # Normalize accumulated image in place
-    # --------------------------------------------------------
-
-    valid_weights = ~uncovered
-
-    for channel in range(3):
-        np.divide(
-            accum[:, :, channel],
-            weight_sum,
-            out=accum[:, :, channel],
-            where=valid_weights
-        )
-
-    np.clip(
-        accum,
-        0,
-        255,
-        out=accum
-    )
-
-    panorama = accum.astype(np.uint8)
-
+    # 5. カバレッジ集計と正規化
+    print("カバレッジを計算中...")
+    panorama, coverage = _normalize_and_report_coverage(accum, weight_sum)
     del accum
     del weight_sum
 
-    # --------------------------------------------------------
-    # Save output
-    # --------------------------------------------------------
-
-    output_path = Path(output_path)
-
-    if not output_path.is_absolute():
-        output_path = BASE_DIR / output_path
-
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    print("Saving panorama...")
-
-    success = cv2.imwrite(
-        str(output_path),
-        panorama,
-        [cv2.IMWRITE_PNG_COMPRESSION, 3]
-    )
-
-    if not success:
-        raise RuntimeError(
-            f"Failed to save panorama: {output_path}"
-        )
+    # 6. 画像の保存
+    saved_path = _save_panorama(panorama, output_path)
 
     print("--------------------------------")
-    print("Panorama completed successfully!")
-    print(f"Output: {output_path.resolve()}")
-    print(f"Resolution: {output_width}x{output_height}")
-    print(f"Coverage: {coverage:.3f}%")
+    print("パノラマ生成が正常に完了しました！")
+    print(f"出力先: {saved_path.resolve()}")
+    print(f"解像度: {output_width}x{output_height}")
+    print(f"カバレッジ: {coverage:.3f}%")
     print("--------------------------------")
 
-    return output_path
+    return saved_path
 
 
 # ============================================================
-# Standalone execution
+# スタンドアロン実行
 # ============================================================
 
-def stitch_images():
+def stitch_images() -> Path:
+    """config.json と views.json を読み込み、パノラマ画像を生成する。"""
     config_path = BASE_DIR / "config.json"
     views_path = BASE_DIR / "views.json"
 
     if not config_path.exists():
-        raise FileNotFoundError(config_path)
-
+        raise FileNotFoundError(f"設定ファイルが見つかりません: {config_path}")
     if not views_path.exists():
-        raise FileNotFoundError(views_path)
+        raise FileNotFoundError(f"視点データファイルが見つかりません: {views_path}")
 
-    with open(
-        config_path,
-        "r",
-        encoding="utf-8"
-    ) as f:
+    with open(config_path, "r", encoding="utf-8") as f:
         config = json.load(f)
 
-    with open(
-        views_path,
-        "r",
-        encoding="utf-8"
-    ) as f:
+    with open(views_path, "r", encoding="utf-8") as f:
         views = json.load(f)
 
-    # Support both config key names
-    fov_deg = config.get(
-        "fov_deg",
-        config.get("fov_y_deg")
-    )
-
+    # 旧キー名 `fov_y_deg` も互換性のためサポート
+    fov_deg = config.get("fov_deg", config.get("fov_y_deg"))
     if fov_deg is None:
-        raise ValueError(
-            "Please specify fov_deg in config.json"
-        )
+        raise ValueError("config.json に fov_deg を指定してください。")
 
-    output_path = config.get(
-        "panorama_output",
-        "panorama.png"
-    )
+    output_path = config.get("panorama_output", "panorama.png")
 
-    stitch_views(
+    return stitch_views(
         views=views,
         output_path=output_path,
-        fov_deg=float(fov_deg)
+        fov_deg=float(fov_deg),
     )
+
 
 if __name__ == "__main__":
     stitch_images()
