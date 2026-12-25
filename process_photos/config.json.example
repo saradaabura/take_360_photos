@@ -1,3 +1,9 @@
 {
-  "screenshot_dir": "D:\\luanti-5.18.1-win64\\screenshots"
+    "screenshot_dir": "SCREEN SHOT PATH",
+    "fov_deg": 72.0,
+    "panorama_output": "panorama.png",
+    "window_size": {
+        "width": 1920,
+        "height": 1080
+    }
 }

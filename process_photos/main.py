@@ -42,17 +42,18 @@ def set_facing(yaw, pitch):
     command = f"/set_facing {yaw} {pitch}"
     print("down key f10")
     pydirectinput.keyDown("f10")
-    time.sleep(0.1)
+    time.sleep(0.05)
     pydirectinput.keyUp("f10")
     
-    time.sleep(0.2)  # wait for the console to open
+    time.sleep(0.1)  # wait for the console to open
     pyperclip.copy(command)
     pydirectinput.keyDown("ctrl")
     pydirectinput.press("v")
     pydirectinput.keyUp("ctrl")
     pydirectinput.press("enter")
     pydirectinput.press("esc")  # close the console
-    
+
+
 def set_capture_mode():
     pydirectinput.press("esc")
     pydirectinput.press("f1")
@@ -62,22 +63,36 @@ def set_capture_mode():
 
 def take_screenshot(yaw, pitch):
     set_facing(yaw, pitch)
-    time.sleep(0.5)  # wait for the camera to move
-    capture_screenshot()
+    time.sleep(0.1)
+    return capture_screenshot()
 
-def resize_window(name):
+
+def resize_window(name, width, height):
     luanti = [
         w
         for w in pwc.getAllWindows()
         if w.title and name.lower() in w.title.lower()
     ]
+
     if not luanti:
-        return
+        raise RuntimeError("Luanti window not found.")
+
     win = luanti[0]
+
     if win.isMinimized:
         win.restore()
+
     win.activate()
-    win.resizeTo(800, 800)
+    time.sleep(0.3)
+
+    win.resizeTo(width, height)
+    time.sleep(1.0)
+
+    print(
+        f"Luanti window resized to "
+        f"{width}x{height}"
+    )
+
 
 def capture_panorama():
     shots = []
@@ -91,8 +106,13 @@ def capture_panorama():
 
             image = take_screenshot(yaw, pitch)
 
+            if image is None or not image.exists():
+                raise RuntimeError(
+                    f"Screenshot failed: Yaw={yaw}, Pitch={pitch}"
+                )
+
             shots.append({
-                "path": str(image),
+                "path": str(image.resolve()),
                 "yaw": yaw,
                 "pitch": pitch,
             })
@@ -101,12 +121,24 @@ def capture_panorama():
         json.dump(shots, f, indent=2, ensure_ascii=False)
 
     print("All captures completed.")
+
     return shots
+
 
 if __name__ == "__main__":
     print("1: Initializing...")
-    resize_window("Luanti")
+
+    window_size = config["window_size"]
+
+    resize_window(
+        "Luanti",
+        window_size["width"],
+        window_size["height"]
+    )
+
     set_capture_mode()
+
     print("2: Start taking screenshots...")
     time.sleep(1)
+
     capture_panorama()
