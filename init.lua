@@ -59,3 +59,37 @@ core.register_chatcommand("load_facing", {
 core.register_on_leaveplayer(function(player)
     saved_facings[player:get_player_name()] = nil
 end)
+
+-- Set camera facing with chat command
+core.register_chatcommand("set_facing", {
+    privs = {
+        interact = true,
+    },
+
+    description = "Set camera facing to specified yaw and pitch",
+
+    func = function(name, param)
+        local player = core.get_player_by_name(name)
+
+        -- Check if the player is online
+        if not player then
+            return false, "Player not found."
+        end
+
+        local yaw, pitch = param:match("([^%s]+)%s+([^%s]+)")
+        
+        yaw = tonumber(yaw)
+        yaw = math.rad(yaw)
+        pitch = tonumber(pitch)
+        pitch = math.rad(pitch)
+
+        if not yaw or not pitch then
+            return false, "Invalid parameters. Usage: /set_facing <yaw_rad> <pitch_rad>"
+        end
+
+        player:set_look_horizontal(yaw)
+        player:set_look_vertical(pitch)
+
+        return true, "Camera facing set to yaw: " .. yaw .. ", pitch: " .. pitch
+    end,
+})
