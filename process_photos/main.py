@@ -1,9 +1,11 @@
 from pathlib import Path
+import pyperclip
 import time
-import pyautogui
+import pydirectinput
+import pywinctl as pwc
 import json
 
-with open("config.json") as f:
+with open(r"config.json") as f:
     config = json.load(f)
 SCREENSHOT_DIR = Path(config["screenshot_dir"])
 
@@ -12,7 +14,7 @@ def capture_screenshot(timeout=3):
         p.name for p in SCREENSHOT_DIR.glob("*.png")
     }
 
-    pyautogui.press("f12")
+    pydirectinput.press("f12")
 
     deadline = time.time() + timeout
 
@@ -34,3 +36,53 @@ def capture_screenshot(timeout=3):
         time.sleep(0.05)
 
     raise TimeoutError("Screenshot was not saved")
+
+
+def set_facing(yaw, pitch):
+    command = f"/set_facing {yaw} {pitch}"
+    print("down key f10")
+    pydirectinput.keyDown("f10")
+    time.sleep(0.1)
+    pydirectinput.keyUp("f10")
+    
+    time.sleep(0.2)  # wait for the console to open
+    pyperclip.copy(command)
+    pydirectinput.keyDown("ctrl")
+    pydirectinput.press("v")
+    pydirectinput.keyUp("ctrl")
+    pydirectinput.press("enter")
+    pydirectinput.press("esc")  # close the console
+    
+def set_capture_mode():
+    pydirectinput.press("esc")
+    pydirectinput.press("f1")
+    pydirectinput.press("f2")
+    time.sleep(2)
+
+
+def take_screenshot(yaw, pitch):
+    set_facing(yaw, pitch)
+    time.sleep(0.5)  # wait for the camera to move
+    capture_screenshot()
+
+def resize_window(name):
+    luanti = [
+        w
+        for w in pwc.getAllWindows()
+        if w.title and name.lower() in w.title.lower()
+    ]
+    if not luanti:
+        return
+    win = luanti[0]
+    if win.isMinimized:
+        win.restore()
+    win.activate()
+    win.resizeTo(800, 800)
+
+if __name__ == "__main__":
+    print("1: Initializing...")
+    resize_window("Luanti")
+    set_capture_mode()
+    print("2: Start taking screenshots...")
+    time.sleep(1)
+    take_screenshot(0, 0)
