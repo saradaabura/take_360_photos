@@ -1,6 +1,8 @@
 import math
 from pathlib import Path
 from typing import Any
+# 基本ディレクトリ：モジュールの親フォルダ
+BASE_DIR = Path(__file__).resolve().parent.parent
 import cv2
 import numpy as np
 import json
@@ -348,7 +350,10 @@ def stitch_views(
     print("パノラマ結合を初期化中...")
 
     # 1. 入力データと解像度の検証
-    validated_views = validate_views(args.views)
+    # args.views is a file path string; load JSON before validation
+    with open(args.views, "r", encoding="utf-8") as f:
+        raw_views = json.load(f)
+    validated_views = validate_views(raw_views)
     print(f"入力画像数: {len(validated_views)}")
 
     image_w, image_h = inspect_input_resolution(validated_views)
