@@ -1,9 +1,11 @@
 # ウインドウ情報を取得 WPF移植用に
 import pywinctl as pwc
 
-def get_window() -> list[pwc.Window]:
-    windows = [w for w in pwc.getAllWindows() if w.title]
-    return windows
+def get_all_titles() -> list[str]:
+    # 空のタイトル（""）を除外してリストで返す
+    titles = [title for title in pwc.getAllTitles() if title]
+    return titles
 
 if __name__ == "__main__":
-    print(get_window())
+    window_titles = get_all_titles()
+    print(window_titles)
